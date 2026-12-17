@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 
 import { Store } from './store.ts';
-import { DownloadManager, routeFor } from './manager.ts';
+import { DownloadManager, routeFor, isStreamFragment } from './manager.ts';
+import { humanizeError } from '../shared/protocol.ts';
 import { startFixture, makeBody, sha256 } from '../../../core/test/fixture-server.ts';
 import type { DownloadRecord } from '../shared/protocol.ts';
 
@@ -229,5 +230,48 @@ describe('routeFor', () => {
     assert.equal(routeFor('video/mp4'), 'engine');
     assert.equal(routeFor('application/octet-stream'), 'engine');
     assert.equal(routeFor('application/pdf'), 'engine');
+  });
+});
+
+describe('a piece of a streamed video', () => {
+  // A real one: segment 25 of a 4K X video, saved as a 9 MB file no player opens.
+  const FRAGMENT =
+    'https://video.twimg.com/amplify_video/2107218742899769344/vid/avc1/72000/75000/3840x2160/Q6WumoDs-X6S9g8l.m4s';
+  const POST = 'https://x.com/PBDsPodcast/status/2107219382032306180';
+
+  test('is fetched as the whole video from its page', async () => {
+    const manager = await freshManager();
+    try {
+      const record = manager.add({ url: FRAGMENT, sourcePage: POST, startPaused: true });
+      assert.equal(record.url, POST);
+      assert.equal(record.useYtdlp, true);
+      assert.equal(record.sourcePage, POST);
+      assert.doesNotMatch(record.filename, /\.m4s$/);
+      assert.equal(record.category, 'video');
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  test('with no page to go to, fails with a reason instead of saving junk', async () => {
+    const manager = await freshManager();
+    try {
+      const record = manager.add({ url: FRAGMENT });
+      const final = manager.records.find((d) => d.id === record.id)!;
+      assert.equal(final.status, 'failed');
+      assert.match(humanizeError(final.error ?? ''), /piece of a streamed video/);
+      assert.ok(!(await exists(final.filePath)), 'nothing written');
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  test('a whole file from the same CDN is untouched', () => {
+    assert.equal(isStreamFragment(FRAGMENT), true);
+    assert.equal(
+      isStreamFragment('https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/a.mp4?tag=12'),
+      false,
+    );
+    assert.equal(isStreamFragment('https://x.example/notes.m4s.txt'), false);
   });
 });

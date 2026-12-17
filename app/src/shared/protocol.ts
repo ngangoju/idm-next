@@ -217,6 +217,9 @@ export function humanizeError(raw: string): string {
   if (e.includes('enotfound') || e.includes('getaddrinfo')) return 'Could not reach that server';
   if (e.includes('etimedout') || e.includes('timeout')) return 'The server stopped responding';
   if (e.includes('econnreset')) return 'The connection dropped';
+  if (e.includes('stream fragment')) {
+    return 'This was only a piece of a streamed video. Open the video’s page and download it from there';
+  }
   if (e.includes('remote file changed')) {
     return 'The file changed on the server, so this cannot pick up where it stopped — download it again';
   }

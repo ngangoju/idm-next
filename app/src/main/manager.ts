@@ -136,7 +136,24 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     }
   }
 
-  add(req: AddDownloadRequest): DownloadRecord {
+  add(incoming: AddDownloadRequest): DownloadRecord {
+    // One piece of a streamed video is never what anyone wants: a two-second
+    // .m4s that no player opens. The page it came from has the whole video,
+    // and yt-dlp can assemble it. Checked here, not only in the extension, so
+    // no route in — an old extension, a context menu, a pasted link — can
+    // save a fragment again.
+    const fragment = isStreamFragment(incoming.url);
+    const req: AddDownloadRequest =
+      fragment && incoming.sourcePage
+        ? {
+            ...incoming,
+            url: incoming.sourcePage,
+            useYtdlp: true,
+            filename: undefined,
+            formatId: undefined,
+          }
+        : incoming;
+
     const viaYtdlp = req.useYtdlp ?? looksLikePage(req.url);
     // The last path segment of a page URL is not a filename — every YouTube
     // download would be called "watch". Say so until yt-dlp reports the title.
@@ -184,7 +201,17 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     // which is why nothing could tell a starting transfer from a parked one.
     // resume() only emits through the batched progress tick, so an 'added'
     // emitted synchronously after it still reaches clients first.
-    if (!req.startPaused) this.resume(record.id, req.headers);
+    if (fragment && !incoming.sourcePage) {
+      // Nowhere to get the whole video from. Say so instead of saving junk.
+      this.store.update((s) => {
+        const d = s.downloads.find((x) => x.id === record.id);
+        if (!d) return;
+        d.status = 'failed';
+        d.error = STREAM_FRAGMENT_ERROR;
+      });
+    } else if (!req.startPaused) {
+      this.resume(record.id, req.headers);
+    }
     this.emit('added', record);
     return record;
   }
@@ -695,6 +722,20 @@ export function routeFor(contentType: string | null): 'engine' | 'ytdlp' {
 function isStreamManifest(url: string): boolean {
   try {
     return /\.(m3u8|mpd)$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+export const STREAM_FRAGMENT_ERROR = 'stream fragment: not a whole video';
+
+/**
+ * A segment of an adaptive (DASH/CMAF) stream rather than a whole file. X
+ * plays every video this way, and the browser fetches hundreds of them.
+ */
+export function isStreamFragment(url: string): boolean {
+  try {
+    return /\.(m4s|cmfv|cmfa)$/i.test(new URL(url).pathname);
   } catch {
     return false;
   }
